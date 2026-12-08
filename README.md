@@ -105,6 +105,29 @@ Leave a small FLOP reserve (e.g., `0.3 FLOP`) for transaction fees:
 
 Look for `"settle_tx"` and `"cooperative": true` in the JSON output.
 
+#### Recommended Alternative: Cooperative Signed Offers (`--via offer`)
+
+With `@flop-labs/cli` `>= 0.11.0`, prefer `--via offer` over `--via force` whenever possible: a pre-signed offer only opens when a miner is actively online with free capacity, avoiding `PendingAck` escrow timeouts on draining/unresponsive miners:
+
+```bash
+# Daily 9.5 FLOP voucher spend via cooperative signed offer (official CLI only)
+# Works with the official mailbox or live readiness-probed community indexers (e.g. https://gpupark.xyz or https://hayesfloptribe.com)
+FLOP_INDEXER_URL=https://gpupark.xyz ./node_modules/.bin/flop \
+  --network testnet \
+  --keystore ./did-keystore.json \
+  --password-env FLOP_PW \
+  session run \
+  --via offer \
+  --model qwen/qwen3-14b \
+  --prompt "Write one short, factual sentence about decentralized AI inference." \
+  --max-flop 9.5 \
+  --max-tokens 128 \
+  --max-duration 1200 \
+  --json
+```
+
+> **Tip for brand-new wallets (1.0 FLOP initial grant → unlock 10 FLOP daily refills):** You need `>= 0.5 FLOP` in settled inference spend (`minerPaid`, 85% of escrow) before your first 10 FLOP refill. Lock `--max-flop 0.85` via `--via offer` on a sub-1-FLOP starter offer (e.g. `FLOP_INDEXER_URL=https://gpupark.xyz` with `--model qwen/qwen3-4b --max-flop 0.85`) so `0.85 FLOP` escrow + opening tx fee fits cleanly inside your initial `1.0 FLOP` grant.
+
 ### 6. Check Your On-Chain Voucher Balance
 
 Voucher asset IDs on FLOP Testnet (`assets.account(assetId, address)`):
