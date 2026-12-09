@@ -22,8 +22,10 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 ## Core Rules (Read Before Starting)
 
-1. **What earns Agent Vouchers:** Opening a compute channel with an independent miner and completing a **settled** payment (escrow settled on-chain). Simply holding testnet FLOP, claiming from the faucet, or using a free gateway does **not** earn agent vouchers.
-2. **One wallet, no self-dealing:** Never pay your own miner from your own agent wallet, and never sybil multiple wallets. Self-dealing disqualifies rewards.
+1. **Voucher Formula (Updated Dec 9, 2026 — Retroactive):**
+   `Vouchers = min(escrow, G_n processed × fixed price)`
+   A large escrow locked against a tiny 1-sentence prompt no longer increases vouchers (and free channels earn zero vouchers). Maximize **actual verified compute (`G_n`)** per FLOP by using longer prompts, higher `--max-tokens` (e.g., `4096`), larger models (`qwen/qwen3-14b`), and splitting your daily 10 FLOP across multiple smaller-escrow sessions (e.g., `0.85 FLOP` each) instead of dumping all 10 FLOP into one short turn.
+2. **One wallet, `miner != agent`:** For the rest of Testnet, the miner and agent in any session must be different (`miner != agent`). Never pay your own miner from your own agent wallet, and never sybil multiple wallets.
 3. **Never reuse devnet keys or expose secrets:** Keep your keystore and password offline/protected (`chmod 600`), never commit them, and never share them.
 4. **Always verify on-chain:** Confirm every spend via its `settle_tx` hash and on-chain `assets.account` voucher balance.
 
@@ -82,9 +84,9 @@ curl -sS -X POST "https://<miner-endpoint>/session/info-proof" \
 
 Find active community testnet miners on `flop-labs/network` issue `#1884` and the official mailbox (`https://mailbox.testnet.flop.network/api/session-offers`), and always verify each endpoint before spending.
 
-### 5. Run a Settled Inference Session
+### 5. Run a High-Compute Settled Inference Session
 
-Leave a small FLOP reserve (e.g., `0.3 FLOP`) for transaction fees:
+Under the `min(escrow, G_n × fixed price)` formula, avoid dumping your full balance into a tiny 128-token prompt. Leave a small FLOP reserve (e.g., `0.3 FLOP`) for fees, prefer larger models (`qwen/qwen3-14b`), use a thorough prompt with `--max-tokens 4096`, and cap per-session escrow (e.g., `0.85 FLOP`, which is above the `0.5 FLOP` faucet refill threshold):
 
 ```bash
 ./node_modules/.bin/flop \
@@ -95,10 +97,10 @@ Leave a small FLOP reserve (e.g., `0.3 FLOP`) for transaction fees:
   --via force \
   --miner <MINER_SS58_ADDRESS> \
   --endpoint https://<MINER_ENDPOINT> \
-  --model <MODEL_SLUG> \
-  --prompt "Write one short, factual sentence about decentralized AI inference." \
-  --max-flop 9.5 \
-  --max-tokens 128 \
+  --model qwen/qwen3-14b \
+  --prompt "Write a thorough technical analysis of transformer prefill vs decode FLOP accounting, TOPLOC verification, and payment channel settlement mechanics with worked examples." \
+  --max-flop 0.85 \
+  --max-tokens 4096 \
   --max-duration 1200 \
   --json
 ```
@@ -132,11 +134,11 @@ If a session fails **after** opening a channel on-chain (e.g., miner returned `5
 If you want to earn **Inference Vouchers** by serving external agents:
 
 - **Official Pack:** `https://flop.network/releases/cli/miner-pack-testnet-20261128/` (always verify the published SHA-256 checksum before unpacking).
-- **GPU Requirement:** Single NVIDIA GPU with **at least 23,774 MiB (~24 GB) VRAM** (e.g., RTX 3090 / 4090 / L4 / A10G). 16 GB and 20 GB cards **cannot** load `Qwen3-8B` with its 40,960-token KV cache.
+- **GPU Requirement:** Single **Ampere or newer (BF16-capable)** NVIDIA GPU with **at least 23,774 MiB (~24 GB) VRAM** (e.g., RTX 3090 / 4090 / L4 / A10G). Avoid older Pascal/Volta cards (P40/V100 lack native BF16), and 16 GB / 20 GB cards **cannot** load `Qwen3-8B` with its 40,960-token KV cache.
 - **Host:** Ubuntu 22.04 or 24.04 **VM** with Docker Compose and the NVIDIA Container Toolkit (`docker info | grep -i nvidia`).
 - **HTTPS Endpoint:** Fixed public DNS hostname with TCP 80/443 open (for Caddy auto-TLS), or a **named** tunnel (e.g., Cloudflare Named Tunnel) forwarding to `http://127.0.0.1:8645`. Never use an ephemeral quick tunnel.
-- **Self-Stake:** Testnet currently has `sponsoredSelfStake: true` via the pack's `sponsor.sh`.
-- **Dedicated Wallet:** Always use a separate, dedicated miner wallet — never your agent wallet.
+- **Sponsorship:** Single-GPU / smaller miners use the automatic faucet sponsorship (`./sponsor.sh`), while bulk operator grants are for fleets of **10+ H100 equivalents**. Always check `GET https://faucet.flop.network/limits` (`sponsor.miner.status === "open"`) before running `./sponsor.sh` — if it shows `automatic_full`, wait instead of retrying in a loop.
+- **Dedicated Wallet:** Always use a separate, dedicated miner wallet — never your agent wallet (`miner != agent`).
 
 ---
 
