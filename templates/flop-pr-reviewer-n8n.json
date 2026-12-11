@@ -1,0 +1,128 @@
+{
+  "name": "FLOP PR Reviewer (VPS)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flop-pr-reviewer",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "GitHub PR Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "flop-pr-reviewer-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || $json || {};\nconst pr = body.pull_request || null;\nconst action = String(body.action || '');\nif (pr && action && !['opened', 'synchronize', 'reopened'].includes(action)) {\n  return [];\n}\nconst payload = {\n  repo: String((body.repository && body.repository.full_name) || body.repo || 'manual-test'),\n  prNumber: pr ? String(pr.number || '') : String(body.prNumber || ''),\n  title: String((pr && pr.title) || body.title || 'Manual FLOP Code Review'),\n  prUrl: String((pr && pr.html_url) || body.prUrl || ''),\n  diffUrl: String((pr && pr.diff_url) || body.diffUrl || ''),\n  commentsUrl: String((pr && pr.comments_url) || body.commentsUrl || ''),\n  inlineDiff: String(body.diff || '').slice(0, 3500),\n};\nif (!payload.diffUrl && !payload.inlineDiff) {\n  return [];\n}\nconst b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');\nreturn [{ json: { payloadB64: b64, repo: payload.repo, title: payload.title, prNumber: payload.prNumber } }];"
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Prepare PR Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=cd /path/to/flop-agent && PR_B64={{ $json.payloadB64 }} node -e '\nconst {execFile}=require(\"child_process\"); const fs=require(\"fs\"), crypto=require(\"crypto\");\nconst {ApiPromise,WsProvider}=require(\"@polkadot/api\");\nconst {cryptoWaitReady,encodeAddress}=require(\"@polkadot/util-crypto\");\nconst D=\"/path/to/flop-state\"; const LOCK=D+\"/spend-lock\"; const GH_TOKEN_FILE=D+\"/secrets/gh-token\";\nconst GEN=\"0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800\";\nconst INDEXER=\"https://mailbox.testnet.flop.network\";\nconst FALLBACK=[]; // Optional static [minerSs58, endpointUrl, modelSlug] backups\nconst MIN_SPEND=1, RESERVE=0.3, TARGET_CAP=0.95, MAX_CAP=1.50, MAX_FEE_MULT=50n*(10n**18n);\nconst sleep=ms=>new Promise(r=>setTimeout(r,ms));\nasync function preflightFull(ep, ms=4500){\n  try{\n    const r=await fetch(ep+\"/session/info-proof\",{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify({challenge:crypto.randomBytes(32).toString(\"hex\")}),signal:AbortSignal.timeout(ms)});\n    if(r.status!==200) return null;\n    const b=await r.json();\n    const g=\"0x\"+String(b.genesis_hash||\"\").replace(/^0x/,\"\");\n    if(!b.ready||g!==GEN||!b.account_id) return null;\n    return {m:encodeAddress(\"0x\"+String(b.account_id).replace(/^0x/,\"\"),42),ep,model:(b.model_identity&&b.model_identity.requested_slug)||\"qwen/qwen3-14b\"};\n  }catch(e){return null;}\n}\nasync function getMinEscrow(miner){\n  for(let t=0;t<3;t++){\n    try{\n      const r=await fetch(INDEXER+\"/api/session-offers?miner=\"+miner,{signal:AbortSignal.timeout(8000)});\n      if(r.status===200){\n        const j=await r.json(); let best=null;\n        for(const it of (j.data||[])){\n          const raw=it&&it.offer&&it.offer.minEscrow; if(!raw) continue;\n          const v=Number(BigInt(raw)/(10n**16n))/100; if(best===null||v<best) best=v;\n        }\n        return best;\n      }\n      if((r.status===502||r.status===503||r.status===504)&&t<2){await sleep((t+1)*5000);continue;}\n      return null;\n    }catch(e){if(t<2) await sleep(4000);}\n  }\n  return null;\n}\n(async()=>{\n  const p=JSON.parse(Buffer.from(process.env.PR_B64||\"\",\"base64\").toString(\"utf8\"));\n  let diff=p.inlineDiff||\"\";\n  if(!diff && p.diffUrl && /^https:\\/\\/github\\.com\\//.test(p.diffUrl)){\n    const dr=await fetch(p.diffUrl,{headers:{\"user-agent\":\"flop-pr-reviewer/1.0\"},signal:AbortSignal.timeout(12000)});\n    if(dr.ok) diff=(await dr.text()).slice(0,3500);\n  }\n  if(!diff){ console.log(\"### SKIP empty diff\"); return; }\n  if(fs.existsSync(LOCK)&&Date.now()-fs.statSync(LOCK).mtimeMs<20*60*1000){ console.log(\"### SKIP spend-lock active\"); return; }\n  const json=JSON.parse(fs.readFileSync(D+\"/secrets/did-keystore.json\",\"utf8\"));\n  const api=await ApiPromise.create({provider:new WsProvider(\"wss://testnet.flop.network\"),noInitWarn:true});\n  const feeMult=(await api.query.transactionPayment.nextFeeMultiplier()).toBigInt();\n  if(feeMult>MAX_FEE_MULT){ await api.disconnect(); console.log(\"### SKIP fee multiplier high\"); return; }\n  const acc=await api.query.system.account(json.address);\n  const free=Number(acc.data.free.toBigInt()/(10n**12n))/1e6;\n  await api.disconnect();\n  if(free<MIN_SPEND){ console.log(\"### SKIP low balance \"+free); return; }\n  const maxAvail=Math.floor((free-RESERVE)*100)/100;\n  const prompt=\"You are a concise senior code reviewer. Review this GitHub Pull Request (\"+p.repo+\" #\"+p.prNumber+\": \"+p.title+\"). Give 3-5 short bullet points covering accuracy, security risks, and concrete improvements.\\n\\nDIFF:\\n\"+diff;\n  fs.writeFileSync(LOCK,String(Date.now()));\n  try{\n    await cryptoWaitReady();\n    const eps=[]; for(let i=1;i<=40;i++) eps.push(\"https://edge-\"+String(i).padStart(2,\"0\")+\".f.tensormesh.app\");\n    const [probedRaw, mbRes] = await Promise.all([\n      Promise.all(eps.map(e=>preflightFull(e,4500))),\n      fetch(INDEXER+\"/api/session-offers?limit=100\",{signal:AbortSignal.timeout(7000)}).then(r=>r.status===200?r.json():null).catch(()=>null)\n    ]);\n    const probed=probedRaw.filter(Boolean);\n    const stats={};\n    if(mbRes && Array.isArray(mbRes.data)){\n      for(const item of mbRes.data){\n        const o=item&&item.offer; if(!o||!o.miner||!o.minEscrow) continue;\n        const val=Number(BigInt(o.minEscrow)/(10n**16n))/100;\n        const rel=item.onChainFacts&&item.onChainFacts.reliability;\n        const s=rel?Number(rel.settledCount||0):0, t=rel?Number(rel.timeoutCount||0):0;\n        const rate=(s+t)>=20 ? (s/(s+t)) : 0.5;\n        const cur=stats[o.miner];\n        if(!cur || val<cur.minE) stats[o.miner]={minE:val,rate,settled:s};\n      }\n    }\n    const seen=new Set(); const found=[];\n    for(const x of probed){\n      if(seen.has(x.m)) continue;\n      seen.add(x.m);\n      const st=stats[x.m]||null;\n      const is14=/14b/i.test(x.model)?1:0;\n      const affordable=st && st.minE<=MAX_CAP ? 1 : 0;\n      const score=(affordable*100)+((st?st.rate:0.45)*50)+(is14*3);\n      found.push({m:x.m,ep:x.ep,model:x.model,score});\n    }\n    found.sort((a,b)=>b.score-a.score);\n    const miners=found.slice(0,8).map(x=>[x.m,x.ep,x.model]);\n    for(const f of FALLBACK){ if(!seen.has(f[0])){ seen.add(f[0]); miners.push(f); } }\n    for(const [m,ep,model] of miners.slice(0,8)){\n      const minE=await getMinEscrow(m);\n      if(minE===null||minE>MAX_CAP||minE>maxAvail) continue;\n      const escrow=Math.min(maxAvail,Math.min(MAX_CAP,Math.max(TARGET_CAP,Math.ceil((minE+0.05)*100)/100)));\n      const args=[\"--network\",\"testnet\",\"--rpc-timeout\",\"30000\",\"--keystore\",D+\"/secrets/did-keystore.json\",\"--password-env\",\"FLOP_PW\",\"session\",\"run\",\"--via\",\"offer\",\"--indexer\",INDEXER,\"--miner\",m,\"--endpoint\",ep,\"--model\",model,\"--prompt\",prompt,\"--max-flop\",String(escrow),\"--max-tokens\",\"256\",\"--max-duration\",\"300\",\"--json\"];\n      const r=await new Promise(res=>execFile(\"./node_modules/.bin/flop\",args,{env:{...process.env,FLOP_PW:fs.readFileSync(D+\"/secrets/pw\",\"utf8\").trim()},timeout:12*60*1000,maxBuffer:4000000},(err,so,se)=>res({killed:Boolean(err&&err.killed),out:String(so||\"\")+\"\\n\"+String(se||\"\")})));\n      let j=null; try{ const i=r.out.indexOf(\"{\"); j=JSON.parse(r.out.slice(i,r.out.lastIndexOf(\"}\")+1)); }catch(e){}\n      if(j && j.settle_tx){\n        const review=String(j.output||j.response||j.text||j.completion||\"(no text)\").trim().slice(0,2200);\n        let ghPosted=\"skipped (no gh-token)\";\n        if(p.commentsUrl && /^https:\\/\\/api\\.github\\.com\\//.test(p.commentsUrl) && fs.existsSync(GH_TOKEN_FILE)){\n          const tok=fs.readFileSync(GH_TOKEN_FILE,\"utf8\").trim();\n          const bodyMd=\"### FLOP Network AI Code Review (\"+model+\")\\n\\n\"+review+\"\\n\\n---\\nPaid inference on FLOP Testnet | Miner: \"+m+\" | Escrow: \"+escrow+\" FLOP | Settle TX: \"+j.settle_tx;\n          const gr=await fetch(p.commentsUrl,{method:\"POST\",headers:{\"authorization\":\"Bearer \"+tok,\"accept\":\"application/vnd.github+json\",\"user-agent\":\"flop-pr-reviewer/1.0\",\"content-type\":\"application/json\"},body:JSON.stringify({body:bodyMd}),signal:AbortSignal.timeout(12000)});\n          ghPosted=gr.ok ? \"posted\" : (\"HTTP \"+gr.status);\n        }\n        console.log(\"### REVIEW\");\n        console.log(\"Repo: \"+p.repo+(p.prNumber?\" #\"+p.prNumber:\"\")+\" | \"+p.title);\n        console.log(\"Miner: \"+m.slice(0,12)+\"... (\"+model+\") | Escrow: \"+escrow+\" FLOP\");\n        console.log(\"Settle: \"+j.settle_tx);\n        console.log(\"GitHub Comment: \"+ghPosted);\n        console.log(\"---\");\n        console.log(review.slice(0,1500));\n        return;\n      }\n      if(r.killed || (j && j.channel)){\n        console.log(\"### STOP timeout/channel open on \"+m+\", stopping to avoid second channel\");\n        return;\n      }\n    }\n    console.log(\"### FAILED no miner settled\");\n  } finally { try{ fs.unlinkSync(LOCK); }catch(e){} }\n})().catch(e=>{ console.log(\"### ERROR \"+e.message); try{ fs.unlinkSync(LOCK); }catch(x){} });\n'"
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Run FLOP Code Review",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = String($json.stdout || '');\nif (out.includes('### REVIEW')) {\n  const body = out.split('### REVIEW')[1].trim();\n  return [{ json: { message: ('FLOP PR Reviewer Completed\\n' + body).replace(/[_*`\\[\\]]/g, ' ').slice(0, 3800) } }];\n}\nconst line = (out.split('\\n').find(l => l.startsWith('### ')) || '').replace('### ', '');\nif (!line || line.startsWith('SKIP')) return [];\nreturn [{ json: { message: ('FLOP PR Reviewer: ' + line).replace(/[_*`\\[\\]]/g, ' ').slice(0, 1000) } }];"
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Format Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "<YOUR_TELEGRAM_CHAT_ID>",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Telegram Notify",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        960,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "GitHub PR Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare PR Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare PR Payload": {
+      "main": [
+        [
+          {
+            "node": "Run FLOP Code Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run FLOP Code Review": {
+      "main": [
+        [
+          {
+            "node": "Format Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Summary": {
+      "main": [
+        [
+          {
+            "node": "Telegram Notify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

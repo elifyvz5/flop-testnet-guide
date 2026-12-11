@@ -159,6 +159,16 @@ Testnet validator onboarding is briefly paused while block times are tuned and w
 
 ---
 
+## Part 3: Real-World Agent Automation (n8n VPS Templates & `flop proxy`)
+
+Running automation from a private VPS (with a dedicated IP, separate from shared CI runners) keeps your keystore local and avoids shared GitHub Actions IP faucet caps. Ready-to-import, secret-free templates live in [`templates/`](./templates/):
+
+- **FLOP PR Reviewer ([`templates/flop-pr-reviewer-n8n.json`](./templates/flop-pr-reviewer-n8n.json)):** Listens for GitHub `pull_request` webhooks, fetches the PR diff, picks a live high-reliability miner from `mailbox.testnet.flop.network`, pays via `--via offer --max-tokens 256`, optionally posts the review as a GitHub PR comment (if a local `gh-token` file exists), and sends a summary to Telegram. Includes single-channel timeout protection so a slow miner never opens a duplicate channel.
+- **FLOP Update Radar ([`templates/flop-update-radar-n8n.json`](./templates/flop-update-radar-n8n.json)):** Zero-LLM cron workflow (every 3 hours) tracking `@flop-labs/cli` npm updates, `faucet.flop.network/limits` (`refillSpendMultiplier`, validator onboarding status, miner stake/daily caps), and GitHub releases/watched issues — alerting Telegram only on actual changes.
+- **`flop proxy` OpenAI-Compatible API ([`templates/flop-proxy-quickstart.md`](./templates/flop-proxy-quickstart.md)):** Step-by-step quickstart for `@flop-labs/cli`'s built-in `flop proxy` command (`127.0.0.1:3201`) so real n8n workflows and scripts can settle inference on FLOP Testnet and mint Agent Vouchers.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

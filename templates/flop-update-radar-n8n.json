@@ -1,0 +1,106 @@
+{
+  "name": "FLOP Update Radar",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 3
+            }
+          ]
+        }
+      },
+      "id": "b1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Every 3 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "node -e '\nconst fs = require(\"fs\");\nconst STATE_FILE = \"/path/to/flop-state/radar-state.json\";\nconst PKG_FILE = \"/path/to/flop-agent/node_modules/@flop-labs/cli/package.json\";\nconst WATCH_ISSUES = []; // Optional: e.g. [1884] or your own validator/miner issue numbers\n\nasync function getJson(url, headers = {}) {\n  try {\n    const r = await fetch(url, { headers: { \"user-agent\": \"flop-radar/1.0\", ...headers }, signal: AbortSignal.timeout(12000) });\n    if (!r.ok) return null;\n    return await r.json();\n  } catch (e) {\n    return null;\n  }\n}\n\n(async () => {\n  let prev = {};\n  try { prev = JSON.parse(fs.readFileSync(STATE_FILE, \"utf8\")); } catch (e) {}\n  let localCli = \"unknown\";\n  try { localCli = JSON.parse(fs.readFileSync(PKG_FILE, \"utf8\")).version || \"unknown\"; } catch (e) {}\n\n  const [npm, lim, rel, ...issues] = await Promise.all([\n    getJson(\"https://registry.npmjs.org/@flop-labs/cli/latest\"),\n    getJson(\"https://faucet.flop.network/limits\"),\n    getJson(\"https://api.github.com/repos/flop-labs/network/releases/latest\"),\n    ...WATCH_ISSUES.map(num => getJson(\"https://api.github.com/repos/flop-labs/network/issues/\" + num))\n  ]);\n\n  const cur = {\n    initialized: true,\n    checkedAt: new Date().toISOString(),\n    localCli,\n    npmCli: (npm && npm.version) || prev.npmCli || localCli,\n    agentMult: lim && lim.faucet && lim.faucet.agent ? String(lim.faucet.agent.refillSpendMultiplier ?? \"\") : (prev.agentMult || \"\"),\n    agentMinSpend: lim && lim.faucet && lim.faucet.agent ? String(lim.faucet.agent.minimumRefillSpendFlop ?? \"\") : (prev.agentMinSpend || \"\"),\n    valStatus: lim && lim.sponsor && lim.sponsor.validator ? String(lim.sponsor.validator.status || \"\") : (prev.valStatus || \"\"),\n    minerDailyLim: lim && lim.sponsor && lim.sponsor.miner && lim.sponsor.miner.dailyNewSponsorships ? String(lim.sponsor.miner.dailyNewSponsorships.limit ?? \"\") : (prev.minerDailyLim || \"\"),\n    minerStakeLim: lim && lim.sponsor && lim.sponsor.miner && lim.sponsor.miner.automatic && lim.sponsor.miner.automatic.stakeAtRisk ? String(lim.sponsor.miner.automatic.stakeAtRisk.limitFlop ?? \"\") : (prev.minerStakeLim || \"\"),\n    latestRelease: (rel && rel.tag_name) || prev.latestRelease || \"\",\n    issues: {}\n  };\n\n  const alerts = [];\n\n  if (!prev.initialized) {\n    alerts.push(\"FLOP Update Radar active (every 3h)\");\n    alerts.push(\"CLI: \" + cur.localCli + \" (npm: \" + cur.npmCli + \")\");\n    alerts.push(\"Agent refillSpendMultiplier: \" + (cur.agentMult || \"?\") + \" | Validator: \" + (cur.valStatus || \"?\"));\n  } else {\n    if (cur.npmCli && cur.npmCli !== cur.localCli && cur.npmCli !== prev.npmCli) {\n      alerts.push(\"NEW @flop-labs/cli: \" + cur.localCli + \" -> \" + cur.npmCli);\n    }\n    if (cur.agentMult && prev.agentMult && cur.agentMult !== prev.agentMult) {\n      alerts.push(\"Agent refillSpendMultiplier changed: \" + prev.agentMult + \" -> \" + cur.agentMult);\n    }\n    if (cur.agentMinSpend && prev.agentMinSpend && cur.agentMinSpend !== prev.agentMinSpend) {\n      alerts.push(\"Agent minimumRefillSpendFlop changed: \" + prev.agentMinSpend + \" -> \" + cur.agentMinSpend);\n    }\n    if (cur.valStatus && prev.valStatus && cur.valStatus !== prev.valStatus) {\n      alerts.push(\"VALIDATOR sponsor status changed: \" + prev.valStatus + \" -> \" + cur.valStatus);\n    }\n    if (cur.minerStakeLim && prev.minerStakeLim && cur.minerStakeLim !== prev.minerStakeLim) {\n      alerts.push(\"Miner stakeAtRisk limit changed: \" + prev.minerStakeLim + \" -> \" + cur.minerStakeLim);\n    }\n    if (cur.minerDailyLim && prev.minerDailyLim && cur.minerDailyLim !== prev.minerDailyLim) {\n      alerts.push(\"Miner daily limit changed: \" + prev.minerDailyLim + \" -> \" + cur.minerDailyLim);\n    }\n    if (cur.latestRelease && prev.latestRelease && cur.latestRelease !== prev.latestRelease) {\n      alerts.push(\"New GitHub release: \" + cur.latestRelease);\n    }\n  }\n\n  for (let i = 0; i < WATCH_ISSUES.length; i++) {\n    const num = WATCH_ISSUES[i];\n    const data = issues[i];\n    const prevIssue = (prev.issues && prev.issues[num]) || {};\n    const comments = data && typeof data.comments === \"number\" ? data.comments : (prevIssue.comments ?? null);\n    const state = (data && data.state) || prevIssue.state || \"\";\n    cur.issues[num] = { comments, state };\n    if (prev.initialized && comments !== null && prevIssue.comments !== undefined && prevIssue.comments !== null && comments > prevIssue.comments) {\n      const cmts = await getJson(\"https://api.github.com/repos/flop-labs/network/issues/\" + num + \"/comments?per_page=1&page=\" + comments);\n      const last = Array.isArray(cmts) && cmts.length ? cmts[cmts.length - 1] : null;\n      const who = (last && last.user && last.user.login) || \"?\";\n      const body = String((last && last.body) || \"\").replace(/\\s+/g, \" \").slice(0, 220);\n      alerts.push(\"GitHub #\" + num + \" NEW COMMENT (@\" + who + \"): \" + body);\n    }\n    if (prev.initialized && state && prevIssue.state && state !== prevIssue.state) {\n      alerts.push(\"GitHub #\" + num + \" state changed: \" + prevIssue.state + \" -> \" + state);\n    }\n  }\n\n  fs.writeFileSync(STATE_FILE, JSON.stringify(cur, null, 2));\n  if (alerts.length) {\n    console.log(\"### ALERT\");\n    console.log(alerts.join(\"\\n\"));\n  } else {\n    console.log(\"### NO_CHANGE cli=\" + cur.localCli + \" val=\" + cur.valStatus);\n  }\n})();\n'"
+      },
+      "id": "b1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Check FLOP Updates",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = String($json.stdout || '');\nif (!out.includes('### ALERT')) return [];\nconst body = out.split('### ALERT')[1].trim();\nif (!body) return [];\nconst safe = ('FLOP Radar Alert\\n' + body).replace(/[_*`\\[\\]]/g, ' ').slice(0, 3800);\nreturn [{ json: { message: safe } }];"
+      },
+      "id": "b1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Filter Changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "<YOUR_TELEGRAM_CHAT_ID>",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Telegram Notify",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every 3 Hours": {
+      "main": [
+        [
+          {
+            "node": "Check FLOP Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check FLOP Updates": {
+      "main": [
+        [
+          {
+            "node": "Filter Changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Changes": {
+      "main": [
+        [
+          {
+            "node": "Telegram Notify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
