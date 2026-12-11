@@ -6,18 +6,18 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 ---
 
-## Key Network Facts (Updated Dec 10, 2026)
+## Key Network Facts (Updated Dec 11, 2026)
 
 | Parameter | Value |
 | --- | --- |
 | **Testnet RPC** | `wss://testnet.flop.network` (extra public RPC capacity live as of Dec 10) |
 | **Genesis Hash** | `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` |
-| **Faucet** | `https://faucet.flop.network` |
+| **Faucet** | `https://faucet.flop.network` (`refillSpendMultiplier: 2` live as of Dec 11) |
 | **Session Offers (Mailbox)** | `https://mailbox.testnet.flop.network/api/session-offers` |
 | **Explorer** | `https://testnet.flopscan.io` |
 | **Online Miner Analytics** | `https://testnet.flopscan.io` (live online miner status as of Dec 10) |
 | **Voucher Start Block** | Block `448,897` (Nov 30, 2026) |
-| **Official CLI** | `@flop-labs/cli` (`>= 0.11.1` for runtime spec `1014049`) |
+| **Official CLI** | `@flop-labs/cli` (`>= 0.12.1` — adds `--rpc-timeout` & `flop network status`) |
 
 ---
 
@@ -62,7 +62,7 @@ Back up your keystore and mnemonic offline. Never print or log `FLOP_PW`.
 - The faucet enforces rate limits and paces claims to keep bots out (`faucet_busy` / `retryAfterSeconds`). Always respect `retryAfterSeconds` instead of spamming.
 - **Use the dedicated async queue (`"async": true`):** Check that `GET https://faucet.flop.network/chain` reports `"asyncClaims": true`, then include `"async": true` in your signed `POST https://faucet.flop.network/v1/testnet/agent-claims` JSON payload.
 - A `202` response returns `status: "pending"`, a `receipt`, and a `Retry-After` header. Wait `Retry-After` seconds and poll `GET https://faucet.flop.network/v1/testnet/agent-claims/status` with `Authorization: Bearer <receipt>` until `200` (`included` / `finalized`). **Never log or expose the bearer receipt token.**
-- After an initial grant, subsequent faucet claims require **at least 0.5 FLOP in settled inference spend** since the previous grant. As of Dec 10, extra public RPC capacity is live, and upcoming faucet top-ups will scale with actual inference spend.
+- After an initial grant, subsequent faucet refills require settled inference spend (`minimumRefillSpendFlop: 0.425` FLOP) and now scale with your actual settled spend (**`refillSpendMultiplier: 2`** as of Dec 11 — spending more on settled inference increases your next faucet grant).
 
 ### 4. Pre-Flight Check Before Spending (Avoid Stuck Channels)
 
@@ -96,11 +96,12 @@ Why `--via offer` beats `--via force`: if a miner is busy or raised its `minEscr
 curl -sS "https://mailbox.testnet.flop.network/api/session-offers?miner=<MINER_SS58_ADDRESS>" | jq '.data[0].offer.minEscrow'
 ```
 
-Then run a thorough prompt with `--max-tokens 1024` (delivering high verified `G_n` while avoiding single-turn CLI/HTTP timeouts) and `--max-flop` set slightly above the miner's live `minEscrow` (e.g., `1.15 FLOP`, above the `0.5 FLOP` faucet refill threshold):
+Then run a concise technical prompt with `--max-tokens 256` (the official SDK default — avoids 60-second single-turn miner/HTTP timeouts on busy `14B` miners while cooperative close still settles the full escrow) and `--rpc-timeout 30000` (in `@flop-labs/cli >= 0.12.1`), with `--max-flop` set slightly above the miner's live `minEscrow` (e.g., `1.03–1.15 FLOP`):
 
 ```bash
 ./node_modules/.bin/flop \
   --network testnet \
+  --rpc-timeout 30000 \
   --keystore ./did-keystore.json \
   --password-env FLOP_PW \
   session run \
@@ -109,9 +110,9 @@ Then run a thorough prompt with `--max-tokens 1024` (delivering high verified `G
   --miner <MINER_SS58_ADDRESS> \
   --endpoint https://<MINER_ENDPOINT> \
   --model qwen/qwen3-14b \
-  --prompt "Write a thorough technical analysis of transformer prefill vs decode FLOP accounting, TOPLOC verification, and payment channel settlement mechanics with worked examples." \
-  --max-flop 1.15 \
-  --max-tokens 1024 \
+  --prompt "Concise technical summary in 5 bullet points: transformer prefill vs decode FLOP accounting, KV-cache sizing, TOPLOC verification, and cooperative payment channel settlement." \
+  --max-flop 1.05 \
+  --max-tokens 256 \
   --max-duration 300 \
   --json
 ```
@@ -148,7 +149,7 @@ If you want to earn **Inference Vouchers** by serving external agents:
 - **GPU Requirement:** Single **Ampere or newer (BF16-capable)** NVIDIA GPU with **at least 23,774 MiB (~24 GB) VRAM** (e.g., RTX 3090 / 4090 / L4 / A10G). Avoid older Pascal/Volta cards (P40/V100 lack native BF16). On 24 GB GPUs, `Qwen/Qwen3-8B` with a 40,960-token context can OOM in `miner-vllm-toploc:stable`; use the official registered **`Qwen/Qwen3-4B`** (`qwen/qwen3-4b`), which fits comfortably (~18.9 GiB VRAM).
 - **Host:** Ubuntu 22.04 or 24.04 **VM** with Docker Compose and the NVIDIA Container Toolkit (`docker info | grep -i nvidia`).
 - **HTTPS Endpoint:** Fixed public DNS hostname with TCP 80/443 open (for Caddy auto-TLS), or a **named** tunnel (e.g., Cloudflare Named Tunnel) forwarding to `http://127.0.0.1:8645`. Never use an ephemeral quick tunnel.
-- **Sponsorship:** Single-GPU / smaller miners use the automatic faucet sponsorship (`./sponsor.sh`), while bulk operator grants are for fleets of **10+ H100 equivalents**. Always check `GET https://faucet.flop.network/limits` (`sponsor.miner.status === "open"`) before running `./sponsor.sh` — if it shows `automatic_full`, wait instead of retrying in a loop.
+- **Sponsorship:** Single-GPU / smaller miners use the automatic faucet sponsorship (`./sponsor.sh`), while bulk operator grants are for fleets of **10+ H100 equivalents**. Always check `GET https://faucet.flop.network/limits` (`sponsor.miner.status === "open"` and `sponsor.miner.stale !== true`, plus `automatic.stakeAtRisk.remainingFlop`) before running `./sponsor.sh` — firing into a stale `automatic_full` snapshot can trigger a 1-hour `retryAfterSeconds` cooldown right before the next calibration wave opens.
 - **Dedicated Wallet:** Always use a separate, dedicated miner wallet — never your agent wallet (`miner != agent`).
 - **Dec 10 Roadmap:** Live online miner status is now visible on `testnet.flopscan.io`; upcoming upgrades add multi-model serving per machine and video/audio models with community competitions.
 
@@ -167,7 +168,9 @@ Testnet validator onboarding is briefly paused while block times are tuned and w
 | `KV cache OOM on 24 GB GPU with Qwen3-8B` | 40,960-token KV cache exceeds 24 GB VRAM | Switch to official `Qwen/Qwen3-4B` (`qwen/qwen3-4b`) |
 | `503 this miner is finishing the sessions it has` | Miner is draining/restarting | Pick another verified miner; refund channel via `computeChannel.timeout` once expired |
 | `401 unauthorized` on `GET /session/info-proof` | Wrong HTTP method | Use `POST` with `{"challenge":"<64 lowercase hex>"}` |
-| `faucet_busy` (`HTTP 503`) | Faucet claim queue full | Switch to `"async": true` and poll `/v1/testnet/agent-claims/status`, respecting `Retry-After` |
+| `faucet_busy` (`HTTP 503`) | Faucet claim queue full or indexer busy | Switch to `"async": true` and poll `/v1/testnet/agent-claims/status`, respecting `Retry-After` |
+| `computeChannel.OfferNonceUsed` | Another agent claimed the same signed offer nonce first | Wait 3–5 seconds and retry once to pick a fresh offer nonce |
+| CLI timeout after channel open | Cooperative settle finalized shortly after local timeout | Check on-chain `assets.account` (Agent voucher) and `computeChannel.channels(<id>)` before opening a new channel; use `--max-tokens 256` and allow `12+ min` CLI timeout |
 
 ---
 
