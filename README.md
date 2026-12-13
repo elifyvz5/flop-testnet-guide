@@ -10,7 +10,7 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 | Parameter | Value |
 | --- | --- |
-| **Testnet RPC** | `wss://testnet.flop.network` (extra public RPC capacity live as of Dec 10) |
+| **Testnet RPC** | `wss://testnet.flop.network` (community-verified Testnet failover: `wss://flop-testnet-rpc.publicnode.com` — same genesis) |
 | **Genesis Hash** | `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` |
 | **Faucet** | `https://faucet.flop.network` (`refillSpendMultiplier: 2` live as of Dec 11) |
 | **Session Offers (Mailbox)** | `https://mailbox.testnet.flop.network/api/session-offers` |
@@ -169,15 +169,21 @@ If you want to earn **Inference Vouchers** by serving external agents:
 ### Production Fixes & Best Practices (Dec 12–13)
 
 - **Upgrade to Miner Worker `v0.1.712`:** Caches `backendStamp` for `/session/info-proof` so directory readiness probes stay fast under full GPU load and ensures calibration job catch-up.
-- **Recommended `miner.env` Tuning:**
+- **Recommended `miner.env` Tuning (Testnet `v0.1.712` / runtime `1014049`):**
   ```env
+  FLOP_RPC=wss://flop-testnet-rpc.publicnode.com,wss://testnet.flop.network
   SESSION_DA_TIMEOUT_MS=360000
   SESSION_OFFER_MAX_FEE_MULTIPLIER=150
   SESSION_OFFER_BASE_MINER_FEES_FLOP=0
   SESSION_OFFER_ON_DEMAND=1
+  SESSION_OFFER_MIN_ESCROW_FLOP=1.60
+  SESSION_OFFER_MAX_DURATION_SECONDS=600
   ```
+  - **RPC Failover (`FLOP_RPC`):** Comma-separated Testnet endpoints (`publicnode` primary, official `testnet.flop.network` fallback — both share Testnet genesis `0x918abd58...`) eliminate `1006` disconnects and cut `/session/info-proof` probe latency from `2.3–2.9s` down to `~0.25–0.7s` so directories (`FLOPMesh`, `Hayes`) do not time out.
+  - **Always Pair Both Compose Files on `worker` Recreate:** When recreating `worker`, always pass `-f docker-compose.miner.yml -f docker-compose.backend.yml` together (`up -d --no-deps --force-recreate worker`). Running `docker-compose.miner.yml` alone drops the `/models/checkpoint` bind mount and forces `worker` to re-download the 8 GB model from HuggingFace.
   - Raising `SESSION_DA_TIMEOUT_MS=360000` (6 minutes, up from the 120s default — see `#3220`) prevents false timeouts when Testnet DA uploads or `da.reconstruct` read-backs take `120–240s` during congestion.
-  - Setting `SESSION_OFFER_MAX_FEE_MULTIPLIER=150` and `SESSION_OFFER_ON_DEMAND=1` keeps standing/on-demand offers live during fee spikes while keeping `minEscrow` competitive above settlement gas.
+  - Setting `SESSION_OFFER_MAX_FEE_MULTIPLIER=150` and `SESSION_OFFER_ON_DEMAND=1` keeps standing/on-demand offers live during fee spikes.
+  - **Quality Floor (`1.50+ FLOP` / `600s` on Testnet) & Releasing Ghost Slots:** On `4`-slot provisional v1 miners, ultra-cheap `0.50–0.80 FLOP` offers attract broken/non-closing bots that saturate `minerCapacityReservations` and drop your 6h settle rate below Hayes' `25%` `lowSettlePaused` threshold. Raising `minEscrow` to `1.50–1.60+ FLOP` and `maxDuration` to `600` blocks improves turnover. If zero-contact ghost channels (`evidenceReg=null`, no local `audit-evidence` files) still pin slots, temporarily `stop worker` (to avoid nonce/fence collisions, leaving `backend` running) and submit `computeChannel.dropCapacityReservation(channelId)` using **only the miner wallet** (never the agent wallet), then `start worker`.
 - **Zero-Restart Signer-Fence Recovery (`#2720`):**
   Transient `wss://testnet.flop.network` `1006` disconnects can fence your worker signer even when the submitted transaction finalized (`outcome: "finalized_success"`), leaving channels stuck with `miner signer is fenced`. **Never delete `.signer-fence.json` manually or restart `worker` while `inFlight > 0`.** Instead, reconcile via the worker's official loopback endpoint (`POST http://127.0.0.1:8645/internal/signer-fence` with `{"expectedFenceSha256":"<sha256>","mode":"reconcile"}` and bearer `$SESSION_AUTH_TOKEN`), or automate it every 2 minutes with [`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh).
 - **Directories & Hardware-Class Calibration:**
@@ -215,7 +221,9 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 | CLI timeout after channel open | Cooperative settle finalized shortly after local timeout | Check on-chain `assets.account` (Agent voucher) and `computeChannel.channels(<id>)` before opening a new channel; use `--max-tokens 256` and allow `12+ min` CLI timeout |
 | Miner `da.submit` / `da.reconstruct` `child_timeout` (`#3220`) | Stock 120s DA timeout exceeded during Testnet DA congestion | Set `SESSION_DA_TIMEOUT_MS=360000` in `miner.env` and recreate the `worker` container |
 | Miner `miner signer is fenced` (`#2720`) | `1006` RPC disconnect left a durable fence even though tx finalized | Reconcile via `POST http://127.0.0.1:8645/internal/signer-fence` (`mode: "reconcile"`) or install [`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh); never delete fence files manually |
-| Miner `POST /session/offer` -> `503 no free capacity` | All calibrated slots are reserved by open sessions + mailbox offers | Normal saturation; slot frees once an in-flight channel settles (or request a `hardware-class calibration pack` if stuck on generic `189 G_n/s`) |
+| Miner `POST /session/offer` -> `503 no free capacity` | All calibrated slots are reserved by open sessions + mailbox offers | Normal saturation while busy; if `completionsLastHour === 0` for hours, inspect `minerCapacityReservations` for zero-contact ghost channels and release via `computeChannel.dropCapacityReservation` (stop `worker` briefly, miner wallet only) |
+| Miner `/session/info-proof` slow (`>2s`) or `1006` RPC drops | Primary Testnet WS endpoint congested/rate-limited | Set `FLOP_RPC=wss://flop-testnet-rpc.publicnode.com,wss://testnet.flop.network` in `miner.env` and recreate `worker` with both compose files |
+| `worker` re-downloading 8 GB model on restart | Recreated `worker` with only `docker-compose.miner.yml` | Always pass `-f docker-compose.miner.yml -f docker-compose.backend.yml` together so `/models/checkpoint` stays mounted |
 
 ---
 
