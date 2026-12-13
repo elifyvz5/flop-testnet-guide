@@ -6,7 +6,7 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 ---
 
-## Key Network Facts (Updated Dec 11, 2026)
+## Key Network Facts (Updated Dec 13, 2026)
 
 | Parameter | Value |
 | --- | --- |
@@ -14,10 +14,14 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 | **Genesis Hash** | `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` |
 | **Faucet** | `https://faucet.flop.network` (`refillSpendMultiplier: 2` live as of Dec 11) |
 | **Session Offers (Mailbox)** | `https://mailbox.testnet.flop.network/api/session-offers` |
+| **Community Directories** | `https://flopmesh.com` (`/check`, `/api/miners?community=1`) & `https://hayesfloptribe.com` |
 | **Explorer** | `https://testnet.flopscan.io` |
 | **Online Miner Analytics** | `https://testnet.flopscan.io` (live online miner status as of Dec 10) |
 | **Voucher Start Block** | Block `448,897` (Nov 30, 2026) |
 | **Official CLI** | `@flop-labs/cli` (`>= 0.12.1` — adds `--rpc-timeout` & `flop network status`) |
+| **Official SDK** | `@flop-labs/sdk` (`>= 0.17.1` — supports custom `maxFeeMultiplierRaw` above CLI's `50x` cap) |
+| **Miner Worker** | `v0.1.712` (cached `/session/info-proof` readiness & calibration catch-up) |
+| **Validator Node** | `v0.1.713` (recommended — zero peer bans; pruned snapshots coming soon) |
 
 ---
 
@@ -119,6 +123,15 @@ Then run a concise technical prompt with `--max-tokens 256` (the official SDK de
 
 Look for `"settle_tx"` and `"cooperative": true` in the JSON output.
 
+### 5b. Multi-Directory Idle-Slot Discovery & High-Fee SDK Mode (Dec 12–13)
+
+Relying on a single miner fleet often triggers `MinerCapacityFullyReserved` or timed-out sessions during busy windows:
+
+1. **Discover idle, ready miners across community directories:**
+   Query [`https://flopmesh.com/api/miners?community=1`](https://flopmesh.com/api/miners?community=1) (returns verified miners with `ready: true` and open free slots) alongside `https://hayesfloptribe.com/api/miners`. For miners advertising `offerOnly: true` / on-demand offers, fetch live terms directly with `POST https://<miner-endpoint>/session/offer` (empty `{}` body) in addition to `mailbox.testnet.flop.network`. Rotate across independent operators for strong counterparty diversity while keeping `miner != agent`.
+2. **Handling `>50x` fee-multiplier spikes with `@flop-labs/sdk`:**
+   `@flop-labs/cli` enforces a hardcoded `50x` fee-multiplier cap. When Testnet congestion temporarily pushes `transactionPayment.nextFeeMultiplier` between `50x` and `85x` while your agent still holds plenty of free FLOP, programmatic agents can use the official `@flop-labs/sdk` (`>= 0.17.1`) `runPromptSession` flow with an explicit `maxFeeMultiplierRaw` (for example `85n * 10n ** 18n`) instead of stalling at `50x`.
+
 ### 6. Check Your On-Chain Voucher Balance
 
 Voucher asset IDs on FLOP Testnet (`assets.account(assetId, address)`):
@@ -153,9 +166,27 @@ If you want to earn **Inference Vouchers** by serving external agents:
 - **Dedicated Wallet:** Always use a separate, dedicated miner wallet — never your agent wallet (`miner != agent`).
 - **Dec 10 Roadmap:** Live online miner status is now visible on `testnet.flopscan.io`; upcoming upgrades add multi-model serving per machine and video/audio models with community competitions.
 
-## Validator Note (Dec 10, 2026)
+### Production Fixes & Best Practices (Dec 12–13)
 
-Testnet validator onboarding is briefly paused while block times are tuned and will resume once that work lands. Preparing a validator requires a dedicated bare-metal server (non-Hetzner / non-OVH, >=8 cores, >=32–64 GB RAM, >=1.8 TB single local NVMe/SSD volume, 1 Gbps, fixed IPv4) — confirm provider/model fit in your application issue before ordering hardware.
+- **Upgrade to Miner Worker `v0.1.712`:** Caches `backendStamp` for `/session/info-proof` so directory readiness probes stay fast under full GPU load and ensures calibration job catch-up.
+- **Recommended `miner.env` Tuning:**
+  ```env
+  SESSION_DA_TIMEOUT_MS=360000
+  SESSION_OFFER_MAX_FEE_MULTIPLIER=150
+  SESSION_OFFER_BASE_MINER_FEES_FLOP=0
+  SESSION_OFFER_ON_DEMAND=1
+  ```
+  - Raising `SESSION_DA_TIMEOUT_MS=360000` (6 minutes, up from the 120s default — see `#3220`) prevents false timeouts when Testnet DA uploads or `da.reconstruct` read-backs take `120–240s` during congestion.
+  - Setting `SESSION_OFFER_MAX_FEE_MULTIPLIER=150` and `SESSION_OFFER_ON_DEMAND=1` keeps standing/on-demand offers live during fee spikes while keeping `minEscrow` competitive above settlement gas.
+- **Zero-Restart Signer-Fence Recovery (`#2720`):**
+  Transient `wss://testnet.flop.network` `1006` disconnects can fence your worker signer even when the submitted transaction finalized (`outcome: "finalized_success"`), leaving channels stuck with `miner signer is fenced`. **Never delete `.signer-fence.json` manually or restart `worker` while `inFlight > 0`.** Instead, reconcile via the worker's official loopback endpoint (`POST http://127.0.0.1:8645/internal/signer-fence` with `{"expectedFenceSha256":"<sha256>","mode":"reconcile"}` and bearer `$SESSION_AUTH_TOKEN`), or automate it every 2 minutes with [`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh).
+- **Directories & Hardware-Class Calibration:**
+  Verify public readiness and slot utilization on [`https://flopmesh.com/check`](https://flopmesh.com/check), opt into community directories (`#2162`, `#2919`), and if your active GPU stays capped at the generic v1 provisional floor (`~189 G_n/s`, `4/4` slots saturated), request an issuer-side `hardware-class calibration pack` in `flop-labs/network` while leaving your active declaration and cap untouched.
+
+## Validator Note (Updated Dec 13, 2026)
+
+- **v0.1.713 Recommended Upgrade (Dec 13):** FLOP Labs recommends upgrading existing Testnet validator nodes to **`v0.1.713`** (keep existing database, keys, DA services, and pruning settings; zero peer bans observed across founding validators). **Pruned snapshots** (significantly smaller storage footprint) were also tested and will be published soon.
+- **Validator Onboarding:** Preparing a validator requires a dedicated bare-metal server (non-Hetzner / non-OVH, >=8 cores, >=32–64 GB RAM, >=1.8 TB single local NVMe/SSD volume, 1 Gbps, fixed IPv4) — confirm provider/model fit in your application issue before ordering hardware.
 
 ---
 
@@ -166,6 +197,7 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 - **FLOP PR Reviewer ([`templates/flop-pr-reviewer-n8n.json`](./templates/flop-pr-reviewer-n8n.json)):** Listens for GitHub `pull_request` webhooks, fetches the PR diff, picks a live high-reliability miner from `mailbox.testnet.flop.network`, pays via `--via offer --max-tokens 256`, optionally posts the review as a GitHub PR comment (if a local `gh-token` file exists), and sends a summary to Telegram. Includes single-channel timeout protection so a slow miner never opens a duplicate channel.
 - **FLOP Update Radar ([`templates/flop-update-radar-n8n.json`](./templates/flop-update-radar-n8n.json)):** Zero-LLM cron workflow (every 3 hours) tracking `@flop-labs/cli` npm updates, `faucet.flop.network/limits` (`refillSpendMultiplier`, validator onboarding status, miner stake/daily caps), and GitHub releases/watched issues — alerting Telegram only on actual changes.
 - **`flop proxy` OpenAI-Compatible API ([`templates/flop-proxy-quickstart.md`](./templates/flop-proxy-quickstart.md)):** Step-by-step quickstart for `@flop-labs/cli`'s built-in `flop proxy` command (`127.0.0.1:3201`) so real n8n workflows and scripts can settle inference on FLOP Testnet and mint Agent Vouchers.
+- **Zero-Restart Miner Signer-Fence Watcher ([`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh)):** Lightweight `systemd` timer bash script (zero LLM cost) that checks `/internal/signer-fence` every 2 minutes and invokes official `mode: "reconcile"` without restarting the miner worker or losing in-flight sessions.
 
 ---
 
@@ -181,6 +213,9 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 | `faucet_busy` (`HTTP 503`) | Faucet claim queue full or indexer busy | Switch to `"async": true` and poll `/v1/testnet/agent-claims/status`, respecting `Retry-After` |
 | `computeChannel.OfferNonceUsed` | Another agent claimed the same signed offer nonce first | Wait 3–5 seconds and retry once to pick a fresh offer nonce |
 | CLI timeout after channel open | Cooperative settle finalized shortly after local timeout | Check on-chain `assets.account` (Agent voucher) and `computeChannel.channels(<id>)` before opening a new channel; use `--max-tokens 256` and allow `12+ min` CLI timeout |
+| Miner `da.submit` / `da.reconstruct` `child_timeout` (`#3220`) | Stock 120s DA timeout exceeded during Testnet DA congestion | Set `SESSION_DA_TIMEOUT_MS=360000` in `miner.env` and recreate the `worker` container |
+| Miner `miner signer is fenced` (`#2720`) | `1006` RPC disconnect left a durable fence even though tx finalized | Reconcile via `POST http://127.0.0.1:8645/internal/signer-fence` (`mode: "reconcile"`) or install [`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh); never delete fence files manually |
+| Miner `POST /session/offer` -> `503 no free capacity` | All calibrated slots are reserved by open sessions + mailbox offers | Normal saturation; slot frees once an in-flight channel settles (or request a `hardware-class calibration pack` if stuck on generic `189 G_n/s`) |
 
 ---
 
