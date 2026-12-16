@@ -6,21 +6,22 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 ---
 
-## Key Network Facts (Updated Dec 13, 2026)
+## Key Network Facts (Updated Dec 16, 2026)
 
 | Parameter | Value |
 | --- | --- |
 | **Testnet RPC** | `wss://testnet.flop.network` (community-verified Testnet failover: `wss://flop-testnet-rpc.publicnode.com` — same genesis) |
 | **Genesis Hash** | `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` |
+| **Active Runtime** | Spec `1014057` (compute-weighted `aggregateGn` voucher minting) |
 | **Faucet** | `https://faucet.flop.network` (`refillSpendMultiplier: 2` live as of Dec 11) |
 | **Session Offers (Mailbox)** | `https://mailbox.testnet.flop.network/api/session-offers` |
 | **Community Directories** | `https://flopmesh.com` (`/check`, `/api/miners?community=1`) & `https://hayesfloptribe.com` |
 | **Explorer** | `https://testnet.flopscan.io` |
 | **Online Miner Analytics** | `https://testnet.flopscan.io` (live online miner status as of Dec 10) |
 | **Voucher Start Block** | Block `448,897` (Nov 30, 2026) |
-| **Official CLI** | `@flop-labs/cli` (`>= 0.12.1` — adds `--rpc-timeout` & `flop network status`) |
-| **Official SDK** | `@flop-labs/sdk` (`>= 0.17.1` — supports custom `maxFeeMultiplierRaw` above CLI's `50x` cap) |
-| **Miner Worker** | `v0.1.712` (cached `/session/info-proof` readiness & calibration catch-up) |
+| **Official CLI** | `@flop-labs/cli` (`>= 0.12.2` — admits runtime `1014057`, `--rpc-timeout`, `flop network status`) |
+| **Official SDK** | `@flop-labs/sdk` (`>= 0.17.2` — admits runtime `1014057`, custom `maxFeeMultiplierRaw` above CLI's `50x` cap) |
+| **Miner Worker** | `v0.1.712` (official `releases.json` latest; cached `/session/info-proof` readiness & calibration catch-up) |
 | **Validator Node** | `v0.1.713` (recommended — zero peer bans; pruned snapshots coming soon) |
 
 ---
@@ -37,17 +38,21 @@ A practical, battle-tested guide to earning **Agent Vouchers** and running a **T
 
 ## Part 1: Agent Voucher Setup (Official `@flop-labs/cli`)
 
-### 1. Install or Update the Official CLI
+### 1. Install or Update the Official CLI & SDK (Runtime `1014057` — Dec 16, 2026)
 
-When the testnet runtime upgrades (e.g., to spec `1014049`), older CLI versions will fail with `Unsupported runtime spec version`. Always keep the official package up to date:
+When the Testnet runtime upgrades (for example to spec **`1014057`** on Dec 16, 2026), older CLI/SDK releases fail with `RUNTIME_INCOMPATIBLE: Unsupported runtime spec version 1014057`. Always keep the official packages up to date:
 
 ```bash
 mkdir -p flop-agent && cd flop-agent
 npm init -y
-npm install @flop-labs/cli@latest
+npm install @flop-labs/cli@0.12.2 @flop-labs/sdk@0.17.2
 ./node_modules/.bin/flop --version
 ./node_modules/.bin/flop --network testnet health --json
 ```
+
+> **Dec 16 Runtime `1014057` Agent Optimization Notes:**
+> - **Compute-Weighted Vouchers (`aggregateGn`):** On runtime `1014057`, on-chain voucher issuance scales with actual verified compute (`aggregateGn`) rather than raw locked `escrow`. Do **not** lock oversized `10 FLOP` escrows for short `256`-token prompts — match each miner's live `minEscrow + 0.05` (e.g., `0.55–1.80 FLOP`, just above the `0.50 FLOP` faucet refill gate), raise `maxTokens` to **`1024`** with thorough technical prompts, and prioritize larger models (`qwen/qwen3-14b`, `qwen/qwen3-32b`).
+> - **Fee Cap & Dynamic Reserve:** During `90x–100x` congestion, an `85x` cap causes a silent spend/claim deadlock (`agent_spend_missing`). Raising `maxFeeMultiplierRaw` to **`150x`** (matching Hayes's `greenMax: 150`), using a dynamic gas reserve (`max(2.0, feeMultX * 0.025 + 0.5)` FLOP), and pairing dual Testnet RPCs (`publicnode.com` → `testnet.flop.network`) keeps automated agents running cleanly without `1006` hangs. See [`templates/sdk-session-run.mjs`](./templates/sdk-session-run.mjs).
 
 ### 2. Create & Back Up Your Agent Wallet
 
@@ -204,6 +209,7 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 - **FLOP Update Radar ([`templates/flop-update-radar-n8n.json`](./templates/flop-update-radar-n8n.json)):** Zero-LLM cron workflow (every 3 hours) tracking `@flop-labs/cli` npm updates, `faucet.flop.network/limits` (`refillSpendMultiplier`, validator onboarding status, miner stake/daily caps), and GitHub releases/watched issues — alerting Telegram only on actual changes.
 - **`flop proxy` OpenAI-Compatible API ([`templates/flop-proxy-quickstart.md`](./templates/flop-proxy-quickstart.md)):** Step-by-step quickstart for `@flop-labs/cli`'s built-in `flop proxy` command (`127.0.0.1:3201`) so real n8n workflows and scripts can settle inference on FLOP Testnet and mint Agent Vouchers.
 - **Zero-Restart Miner Signer-Fence Watcher ([`templates/flop-fence-watch.sh`](./templates/flop-fence-watch.sh)):** Lightweight `systemd` timer bash script (zero LLM cost) that checks `/internal/signer-fence` every 2 minutes and invokes official `mode: "reconcile"` without restarting the miner worker or losing in-flight sessions.
+- **Runtime `1014057` SDK Session Runner ([`templates/sdk-session-run.mjs`](./templates/sdk-session-run.mjs)):** Drop-in Node.js runner built on `@flop-labs/sdk >= 0.17.2` with dual Testnet RPC failover, configurable `150x` fee cap (`FLOP_MAX_FEE_MULT`), `1024` `maxTokens` (`FLOP_MAX_TOKENS`), and `600s` duration bound for compute-weighted Agent Vouchers.
 
 ---
 
@@ -211,7 +217,8 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `Unsupported runtime spec version 1014049` | Outdated `@flop-labs/cli` | Run `npm install @flop-labs/cli@latest` |
+| `Unsupported runtime spec version 1014049` / `1014057` | Outdated `@flop-labs/cli` or `@flop-labs/sdk` | Run `npm install @flop-labs/cli@0.12.2 @flop-labs/sdk@0.17.2` |
+| Oversized `escrow` (`10 FLOP`) yielding tiny vouchers on `1014057` | Voucher minting scales with verified `aggregateGn` compute, not raw escrow | Set escrow near `minEscrow + 0.05` (`0.55–1.80 FLOP`), use `maxTokens: 1024` + thorough prompt, and prefer `14B`/`32B` models |
 | `no live signed offer matches the miner, model, escrow and duration` | `--max-flop` below miner's `minEscrow` | Check live `minEscrow` on `mailbox.testnet.flop.network/api/session-offers?miner=<SS58>` and set `--max-flop` slightly above it |
 | `KV cache OOM on 24 GB GPU with Qwen3-8B` | 40,960-token KV cache exceeds 24 GB VRAM | Switch to official `Qwen/Qwen3-4B` (`qwen/qwen3-4b`) |
 | `503 this miner is finishing the sessions it has` | Miner is draining/restarting | Pick another verified miner; refund channel via `computeChannel.timeout` once expired |
