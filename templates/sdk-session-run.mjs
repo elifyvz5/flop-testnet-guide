@@ -5,7 +5,8 @@
  *   export FLOP_KEYSTORE="./did-keystore.json"
  *   export FLOP_PW="your-keystore-password"
  *   export FLOP_MAX_FEE_MULT="150"   # matches Hayes greenMax (150x)
- *   export FLOP_MAX_TOKENS="1024"    # higher aggregateGn per settled FLOP
+ *   export FLOP_MAX_TOKENS="256"     # reliable cooperative close under DA congestion
+ *   export FLOP_MAX_DURATION_SEC="1200"
  *   node sdk-session-run.mjs <MINER_SS58> <MINER_HTTPS_ENDPOINT> <MODEL_SLUG> <ESCROW_FLOP> "<PROMPT>"
  *
  * Security: Never commit or log FLOP_PW or your keystore file.
@@ -28,8 +29,8 @@ const RPCS = (process.env.FLOP_RPCS || "wss://flop-testnet-rpc.publicnode.com,ws
   .map((u) => u.trim())
   .filter(Boolean);
 const MAX_FEE_MULT = BigInt(process.env.FLOP_MAX_FEE_MULT || "150") * (10n ** 18n);
-const MAX_TOKENS = Math.max(256, Math.min(2048, Number(process.env.FLOP_MAX_TOKENS || "1024") || 1024));
-const MAX_DURATION_SEC = Math.max(300, Number(process.env.FLOP_MAX_DURATION_SEC || "600") || 600);
+const MAX_TOKENS = Math.max(256, Math.min(2048, Number(process.env.FLOP_MAX_TOKENS || "256") || 256));
+const MAX_DURATION_SEC = Math.max(300, Number(process.env.FLOP_MAX_DURATION_SEC || "1200") || 1200);
 
 function toRaw(decStr) {
   const [w, f = ""] = String(decStr).split(".");
