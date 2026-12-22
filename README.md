@@ -258,3 +258,23 @@ Running automation from a private VPS (with a dedicated IP, separate from shared
 ## Disclaimer
 
 This is an unofficial community guide written for educational purposes. Always verify official URLs, package names (`@flop-labs/*`), and checksums against [flop.network](https://flop.network) and [github.com/flop-labs/network](https://github.com/flop-labs/network).
+
+---
+
+## 2026-12-22 Field Update: `gpu-probe-v1`, SDK `0.18.0` Multi-Turn & Validator Join
+
+### 1. Miner: Escaping Generic `cap 189` with `gpu-probe-v1` (Helper `0.2.6`)
+Testnet runtime `1.14.58` (`1014058`) retired synthetic calibration and switched to signed physical-GPU probing (`gpu-probe-v1`). On a `1x RTX 3090` (`Qwen/Qwen3-4B`) previously stuck at `cap 189` (`rate = 47 G_n/s`):
+- Running the official upgrade helper **`0.2.6`** (`worker v0.1.844` + `gpu-probe v0.1.844` + `backend v0.1.716`) kept the same account, keys, and model.
+- After the entry probe completed (`2,349` verified steps, `73.91 TFLOPS`, `64` openings), `GpuProbeCapAccepted` landed on-chain in ~12 blocks: **`cap 189 → 85,618 G_n/s` (453×)**.
+- Scaling `MINER_MAX_CONCURRENT_SESSIONS=16` (`5,351 G_n/s` per slot) with `SESSION_OFFER_MAX_DURATION_SECONDS=1800` lifted our 6h settle rate from ~10% to **98.2% (`56/57`)**.
+- **Tip:** If the first boot hits `-32999: RPC rate limit exceeded` on `wss://testnet.flop.network`, set `FLOP_RPC=wss://flop-testnet-rpc.publicnode.com,wss://testnet.flop.network`, stop `worker` & `backend`, remove `/data/gpu-probe-entry-released` and `/run/flop-gpu-probe/entry-released`, and restart using the helper's `compose` wrapper.
+
+### 2. Agent: `@flop-labs/sdk@0.18.0` + Multi-Turn High-`G_n` Sessions
+- Runtime `1014058` requires `@flop-labs/sdk@0.18.0` (`@flop-labs/cli@0.13.0`).
+- Because agent vouchers scale with verified compute (`G_n × 2e-8`, capped at escrow), switching from single short prompts to `LongSession` multi-turn sessions (large context table + follow-up questions) boosted voucher yield **6–10× per session** (`+0.078` on a 3-turn `3.92M G_n` cooperative close vs ~`0.012` previously).
+- Pace turns against the miner's on-chain per-slot rate (`readMinerCapacity`), and use a `240s` turn timeout with a `150s` post-turn guard so heavy Turn 1 prefills settle cleanly instead of timing out mid-flight.
+
+### 3. Validator: Skipping Genesis Sync on `flop validator join` (`0.5.0-testnet.6`)
+- Pruned bundle `0.5.0-testnet.6` (`--state-pruning 1000 --blocks-pruning 1000`, `node-testnet:v0.1.790`) can reuse a synced host-check observer database (`#4038` source A) in under a minute instead of syncing for days.
+- Open both `30333/tcp` (P2P) and `7001/tcp` (DA ingress), wait for `awaiting_funding`, post SS58 / Peer ID / multiaddr for sponsorship approval, and verify `daRegistry.endpoints` once `ready_for_promotion` is reached.
